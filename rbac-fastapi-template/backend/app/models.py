@@ -1,8 +1,11 @@
 import uuid
 from datetime import UTC, datetime
 
+import sqlalchemy as sa
 from pydantic import EmailStr
 from sqlmodel import Field, Relationship, SQLModel
+
+from app.core.permissions import Role
 
 
 def get_datetime_utc() -> datetime:
@@ -51,6 +54,18 @@ class UpdatePassword(SQLModel):
 class User(UserBase, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     hashed_password: str
+    role: Role = Field(
+        default=Role.member,
+        sa_column=sa.Column(
+            sa.Enum(
+                Role,
+                name="userrole",
+                values_callable=lambda e: [m.value for m in e],
+            ),
+            nullable=False,
+            server_default=Role.member.value,
+        ),
+    )
     created_at: datetime | None = Field(default_factory=get_datetime_utc)
     items: list[Item] = Relationship(back_populates="owner", cascade_delete=True)
 
