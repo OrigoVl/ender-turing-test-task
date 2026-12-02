@@ -17,14 +17,20 @@ class Permission(StrEnum):
     users_read = "users:read"
     users_write = "users:write"  # create / update (role, is_active) / delete
     metrics_read = "metrics:read"
-    items_read_all = "items:read_all"  # see and edit every user's items
+    items_read_all = "items:read_all"  # see every user's items
+    items_write_all = "items:write_all"  # update / delete every user's items
+    account_self_delete = "account:self_delete"  # delete one's own account
     system_manage = "system:manage"  # e.g. send a test email
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
-    Role.admin: frozenset(Permission),
-    Role.manager: frozenset({Permission.users_read, Permission.metrics_read}),
-    Role.member: frozenset(),
+    # Admins can do everything except delete their own account (that would be an
+    # easy way to lock the system out of its last admin).
+    Role.admin: frozenset(Permission) - {Permission.account_self_delete},
+    Role.manager: frozenset(
+        {Permission.users_read, Permission.metrics_read, Permission.account_self_delete}
+    ),
+    Role.member: frozenset({Permission.account_self_delete}),
 }
 
 

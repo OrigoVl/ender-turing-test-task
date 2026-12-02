@@ -24,6 +24,27 @@ userrole = postgresql.ENUM(
 )
 
 
+SYNC_FUNCTION = """
+CREATE FUNCTION user_sync_superuser_role() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.is_superuser AND NEW.role = 'member' THEN
+            NEW.role := 'admin';  -- legacy writer asked for a superuser
+        ELSE
+            NEW.is_superuser := (NEW.role = 'admin');
+        END IF;
+    ELSIF NEW.role IS DISTINCT FROM OLD.role THEN
+        NEW.is_superuser := (NEW.role = 'admin');
+    ELSIF NEW.is_superuser IS DISTINCT FROM OLD.is_superuser THEN
+        -- legacy writer toggled the flag only
+        NEW.role := CASE WHEN NEW.is_superuser THEN 'admin' ELSE 'member' END;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql
+"""
+
+
 def upgrade():
     userrole.create(op.get_bind(), checkfirst=True)
     # NOT NULL + constant server_default: metadata-only on PG 11+, no table
@@ -32,12 +53,22 @@ def upgrade():
         'user',
         sa.Column('role', userrole, server_default='member', nullable=False),
     )
+    # Keep `is_superuser` and `role` consistent no matter who writes: during a
+    # rolling deploy (or after a rollback) old code still writes only
+    # `is_superuser`, new code writes `role` (and the mirror).
+    op.execute(SYNC_FUNCTION)
+    op.execute(
+        'CREATE TRIGGER user_sync_superuser_role BEFORE INSERT OR UPDATE ON "user" '
+        "FOR EACH ROW EXECUTE FUNCTION user_sync_superuser_role()"
+    )
     # Backfill: existing superusers become admins. Everyone else stays
     # 'member' (the default); nobody becomes 'manager' automatically.
     op.execute('UPDATE "user" SET role = \'admin\' WHERE is_superuser')
 
 
 def downgrade():
-    # is_superuser is untouched by this migration, so nothing to restore.
+    # is_superuser is kept in sync by the trigger, so nothing to restore.
+    op.execute('DROP TRIGGER user_sync_superuser_role ON "user"')
+    op.execute("DROP FUNCTION user_sync_superuser_role()")
     op.drop_column('user', 'role')
     userrole.drop(op.get_bind(), checkfirst=True)

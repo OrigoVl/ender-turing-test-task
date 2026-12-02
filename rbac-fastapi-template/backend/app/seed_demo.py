@@ -1,11 +1,14 @@
 """Create demo users for the three roles, for reviewers. Development only.
 
-    python -m app.seed_demo
+    python -m app.seed_demo [--reset]
 
 Idempotent: safe to run repeatedly. It ensures:
   - admin@example.com   (FIRST_SUPERUSER, role admin; its password is not touched)
   - manager@example.com (role manager)
   - member@example.com  (role member)
+
+Existing manager/member users are left untouched unless --reset is given, which
+restores their demo password, name, role and active flag.
 
 manager/member get the password from DEMO_PASSWORD if set, otherwise
 FIRST_SUPERUSER_PASSWORD, so all three demo logins share one password.
@@ -13,6 +16,7 @@ FIRST_SUPERUSER_PASSWORD, so all three demo logins share one password.
 
 import logging
 import os
+import sys
 
 from sqlmodel import Session
 
@@ -31,7 +35,7 @@ DEMO_USERS: list[tuple[str, str, Role]] = [
 ]
 
 
-def seed(session: Session) -> list[tuple[str, Role]]:
+def seed(session: Session, *, reset: bool = False) -> list[tuple[str, Role]]:
     if settings.FASTAPI_ENV != "development":
         raise SystemExit(
             "seed_demo creates users with a shared password and is for "
@@ -55,7 +59,11 @@ def seed(session: Session) -> list[tuple[str, Role]]:
                     is_active=True,
                 ),
             )
-        else:  # re-running restores the demo state
+        elif not reset:
+            logger.warning("%s already exists; left unchanged (use --reset)", email)
+            seeded.append((email, user.role))
+            continue
+        else:
             crud.update_user(
                 session=session,
                 db_user=user,
@@ -68,8 +76,9 @@ def seed(session: Session) -> list[tuple[str, Role]]:
 
 
 def main() -> None:
+    reset = "--reset" in sys.argv[1:]
     with Session(engine) as session:
-        for email, role in seed(session):
+        for email, role in seed(session, reset=reset):
             logger.info("demo user ready: %-24s role=%s", email, role.value)
     logger.info("manager/member password: DEMO_PASSWORD or FIRST_SUPERUSER_PASSWORD")
 

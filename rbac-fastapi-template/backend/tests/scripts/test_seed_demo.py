@@ -39,3 +39,19 @@ def test_seed_refuses_outside_development(
     monkeypatch.setattr(settings, "FASTAPI_ENV", None)
     with pytest.raises(SystemExit):
         seed(db)
+
+
+def test_seed_leaves_existing_users_alone_unless_reset(db: Session) -> None:
+    seed(db)
+    user = db.exec(select(User).where(User.email == "member@example.com")).one()
+    user.full_name = "Edited by a human"
+    db.add(user)
+    db.commit()
+
+    seed(db)
+    db.refresh(user)
+    assert user.full_name == "Edited by a human"
+
+    seed(db, reset=True)
+    db.refresh(user)
+    assert user.full_name == "Demo Member"

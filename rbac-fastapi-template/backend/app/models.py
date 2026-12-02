@@ -21,6 +21,9 @@ class UserBase(SQLModel):
 
 # Properties to receive via API on creation
 class UserCreate(UserBase):
+    # Unknown fields (e.g. the removed `is_superuser`) are a 422, not silently ignored.
+    model_config = {"extra": "forbid"}
+
     password: str = Field(min_length=8, max_length=128)
     role: Role = Role.member
 
@@ -33,6 +36,8 @@ class UserRegister(SQLModel):
 
 # Properties to receive via API on update, all are optional
 class UserUpdate(SQLModel):
+    model_config = {"extra": "forbid"}
+
     email: EmailStr | None = Field(default=None, max_length=255)
     is_active: bool | None = None
     role: Role | None = None

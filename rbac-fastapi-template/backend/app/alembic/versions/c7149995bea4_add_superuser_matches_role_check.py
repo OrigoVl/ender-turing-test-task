@@ -18,13 +18,19 @@ depends_on = None
 
 
 def upgrade():
-    # role is the source of truth; make the legacy flag agree before constraining it.
-    op.execute('UPDATE "user" SET is_superuser = (role = \'admin\')')
-    op.create_check_constraint(
-        'ck_user_superuser_matches_role',
-        'user',
-        "is_superuser = (role = 'admin')",
+    # role is the source of truth; make the legacy flag agree before constraining
+    # it. Only touch rows that differ so we don't rewrite the whole table.
+    op.execute(
+        'UPDATE "user" SET is_superuser = (role = \'admin\') '
+        "WHERE is_superuser IS DISTINCT FROM (role = 'admin')"
     )
+    # NOT VALID + VALIDATE: the ADD only takes a brief lock; the full scan runs
+    # under a lock that doesn't block reads/writes.
+    op.execute(
+        'ALTER TABLE "user" ADD CONSTRAINT ck_user_superuser_matches_role '
+        "CHECK (is_superuser = (role = 'admin')) NOT VALID"
+    )
+    op.execute('ALTER TABLE "user" VALIDATE CONSTRAINT ck_user_superuser_matches_role')
 
 
 def downgrade():

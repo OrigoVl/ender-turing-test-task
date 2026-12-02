@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from app.core.db import engine as app_engine
 
@@ -32,6 +33,8 @@ def scratch_db() -> Generator[tuple[Engine, str]]:
             conn.execute(text(f'CREATE DATABASE "{name}"'))
     except Exception as e:  # no CREATE DATABASE privilege
         admin_engine.dispose()
+        if os.environ.get("CI"):  # never let CI go green without this test
+            pytest.fail(f"cannot create a scratch database: {e}")
         pytest.skip(f"cannot create a scratch database: {e}")
     scratch_url = app_engine.url.set(database=name)
     engine = create_engine(scratch_url)
@@ -114,3 +117,60 @@ def test_role_backfill_and_downgrade_on_populated_db(
     # And it can be applied again afterwards.
     alembic(url, "upgrade", "head")
     assert roles(engine) == expected
+
+
+def test_superuser_role_consistency_is_enforced_for_legacy_writers(
+    scratch_db: tuple[Engine, str],
+) -> None:
+    """After the migrations, writers that only know `is_superuser` (old app
+    versions during a rolling deploy / after a rollback) cannot create drift,
+    and a row that disagrees is rejected by the CHECK constraint."""
+    engine, url = scratch_db
+    alembic(url, "upgrade", "head")
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                'INSERT INTO "user" (id, email, hashed_password, is_active, '
+                "is_superuser) VALUES "
+                "(gen_random_uuid(), 'legacy-admin@x.com', 'h', true, true), "
+                "(gen_random_uuid(), 'legacy-member@x.com', 'h', true, false)"
+            )
+        )
+    assert roles(engine) == {
+        "legacy-admin@x.com": "admin",
+        "legacy-member@x.com": "member",
+    }
+
+    with engine.begin() as conn:  # legacy toggles of the flag move the role
+        conn.execute(
+            text('UPDATE "user" SET is_superuser = true WHERE email = :e'),
+            {"e": "legacy-member@x.com"},
+        )
+        conn.execute(
+            text('UPDATE "user" SET is_superuser = false WHERE email = :e'),
+            {"e": "legacy-admin@x.com"},
+        )
+    assert roles(engine) == {
+        "legacy-admin@x.com": "member",
+        "legacy-member@x.com": "admin",
+    }
+
+    with engine.begin() as conn:  # new code sets the role; the flag follows
+        conn.execute(
+            text("UPDATE \"user\" SET role = 'manager' WHERE email = :e"),
+            {"e": "legacy-member@x.com"},
+        )
+        flag = conn.execute(
+            text('SELECT is_superuser FROM "user" WHERE email = :e'),
+            {"e": "legacy-member@x.com"},
+        ).scalar_one()
+    assert flag is False
+
+    # With the trigger disabled the CHECK constraint is the last line of defence.
+    with pytest.raises(IntegrityError, match="ck_user_superuser_matches_role"):
+        with engine.begin() as conn:
+            conn.execute(text('ALTER TABLE "user" DISABLE TRIGGER USER'))
+            conn.execute(
+                text("UPDATE \"user\" SET is_superuser = true WHERE role = 'member'")
+            )

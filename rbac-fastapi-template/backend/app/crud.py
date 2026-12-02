@@ -35,16 +35,23 @@ def assert_not_last_admin(
     transaction as the write: the active admin rows are locked (FOR UPDATE) so
     two concurrent demotions can't both pass the check.
     """
-    is_active_admin = db_user.role == Role.admin and db_user.is_active
-    stays_active_admin = new_role == Role.admin and new_is_active
-    if not is_active_admin or stays_active_admin:
+
+    def removes_active_admin() -> bool:
+        is_active_admin = db_user.role == Role.admin and db_user.is_active
+        stays_active_admin = new_role == Role.admin and new_is_active
+        return is_active_admin and not stays_active_admin
+
+    if not removes_active_admin():  # cheap pre-check on the already-loaded row
         return
     active_admin_ids = session.exec(
         select(User.id)
         .where(User.role == Role.admin, col(User.is_active).is_(True))
         .with_for_update()
     ).all()
-    if len(active_admin_ids) <= 1:
+    # `db_user` was loaded before we held the lock; another request may have
+    # changed it while we waited, so re-read it and decide on the current state.
+    session.refresh(db_user)
+    if removes_active_admin() and len(active_admin_ids) <= 1:
         raise LastAdminError("Cannot remove or deactivate the last active admin")
 
 

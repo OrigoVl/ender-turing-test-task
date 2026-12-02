@@ -89,7 +89,7 @@ def update_item(
     item = session.get(Item, id)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
-    if not has_permission(current_user.role, Permission.items_read_all) and (
+    if not has_permission(current_user.role, Permission.items_write_all) and (
         item.owner_id != current_user.id
     ):
         raise HTTPException(status_code=403, detail="Not enough permissions")
@@ -111,7 +111,7 @@ def delete_item(
     item = session.get(Item, id)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
-    if not has_permission(current_user.role, Permission.items_read_all) and (
+    if not has_permission(current_user.role, Permission.items_write_all) and (
         item.owner_id != current_user.id
     ):
         raise HTTPException(status_code=403, detail="Not enough permissions")

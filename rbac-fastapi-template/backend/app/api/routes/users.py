@@ -137,7 +137,7 @@ def delete_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     """
     Delete own user.
     """
-    if current_user.role == Role.admin:
+    if not has_permission(current_user.role, Permission.account_self_delete):
         raise HTTPException(
             status_code=403, detail="Admins are not allowed to delete themselves"
         )
