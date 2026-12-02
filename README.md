@@ -8,7 +8,7 @@ Two tasks:
 ## Time spent
 
 - Task 1: about 53 min
-- Task 2: TBD
+- Task 2: about 1 h 10 min wall-clock (21:28 to 22:38, from the first prompt to the final push; about 40 min of that was active work, the rest waiting on checks and review)
 
 ## Task 1: RBAC
 
@@ -66,7 +66,7 @@ Manually verified (dev stack, `localhost:8000`, demo users):
 Not verified:
 
 - UI submissions of role change, create and delete user, and the last-admin error toast (the API behaviour is verified, the UI path is not).
-- Automated backend and Playwright suites were not re-run for this README.
+- Playwright suite not re-run on the final code (needs `bun` and the full stack). The backend suite was re-run on a throwaway database: 120 passed (`DATABASE_URL=postgresql://…/<scratch db> PYTHONPATH=. alembic upgrade head`, then `pytest tests/`).
 - Role changes made while another browser tab is open show in that tab only after it refetches `/users/me`.
 - The only way to create the first admin is `FIRST_SUPERUSER` in `.env`.
 - Migration downgrade drops `role`; admins stay admins through `is_superuser`, managers become members.
