@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.tfstate
+*.tfstate.*
+.terraform/
+node_modules/
+__pycache__/
+.venv/
+
+# The upstream template commits these (placeholder values), so keep tracking them.
+!rbac-fastapi-template/.env
+!rbac-fastapi-template/frontend/.env
