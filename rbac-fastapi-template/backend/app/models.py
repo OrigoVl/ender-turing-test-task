@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from pydantic import EmailStr
 from sqlmodel import Field, Relationship, SQLModel
 
-from app.core.permissions import Role
+from app.core.permissions import Permission, Role
 
 
 def get_datetime_utc() -> datetime:
@@ -16,13 +16,13 @@ def get_datetime_utc() -> datetime:
 class UserBase(SQLModel):
     email: EmailStr = Field(unique=True, index=True, max_length=255)
     is_active: bool = True
-    is_superuser: bool = False
     full_name: str | None = Field(default=None, max_length=255)
 
 
 # Properties to receive via API on creation
 class UserCreate(UserBase):
     password: str = Field(min_length=8, max_length=128)
+    role: Role = Role.member
 
 
 class UserRegister(SQLModel):
@@ -35,12 +35,16 @@ class UserRegister(SQLModel):
 class UserUpdate(SQLModel):
     email: EmailStr | None = Field(default=None, max_length=255)
     is_active: bool | None = None
-    is_superuser: bool | None = None
+    role: Role | None = None
     full_name: str | None = Field(default=None, max_length=255)
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class UserUpdateMe(SQLModel):
+    # Only profile fields. extra=forbid makes role/is_active/is_superuser a 422
+    # instead of being silently ignored.
+    model_config = {"extra": "forbid"}
+
     full_name: str | None = Field(default=None, max_length=255)
     email: EmailStr | None = Field(default=None, max_length=255)
 
@@ -54,6 +58,8 @@ class UpdatePassword(SQLModel):
 class User(UserBase, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     hashed_password: str
+    # Legacy mirror of (role == admin); maintained by crud, enforced by a DB CHECK.
+    is_superuser: bool = False
     role: Role = Field(
         default=Role.member,
         sa_column=sa.Column(
@@ -73,12 +79,25 @@ class User(UserBase, table=True):
 # Properties to return via API, id is always required
 class UserPublic(UserBase):
     id: uuid.UUID
+    is_superuser: bool
+    role: Role
     created_at: datetime | None = None
+
+
+class UserMePublic(UserPublic):
+    # Effective permissions, from the single map in app.core.permissions.
+    permissions: list[Permission]
 
 
 class UsersPublic(SQLModel):
     data: list[UserPublic]
     count: int
+
+
+class UserMetrics(SQLModel):
+    total: int
+    active: int
+    by_role: dict[Role, int]
 
 
 # Shared properties

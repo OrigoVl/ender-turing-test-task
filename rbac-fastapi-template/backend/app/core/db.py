@@ -29,10 +29,6 @@ def init_db(session: Session) -> None:
         user_in = UserCreate(
             email=settings.FIRST_SUPERUSER,
             password=settings.FIRST_SUPERUSER_PASSWORD,
-            is_superuser=True,
+            role=Role.admin,
         )
         user = crud.create_user(session=session, user_create=user_in)
-        # FIRST_SUPERUSER is the bootstrap admin. (is_superuser stays True for compatibility.)
-        user.role = Role.admin
-        session.add(user)
-        session.commit()

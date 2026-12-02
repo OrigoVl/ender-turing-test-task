@@ -1,15 +1,25 @@
 import uuid
 from typing import Any
 
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
+from app.core.permissions import Role
 from app.core.security import get_password_hash, verify_password
 from app.models import Item, ItemCreate, User, UserCreate, UserUpdate
 
 
+class LastAdminError(Exception):
+    """The change would leave the system without an active admin."""
+
+
 def create_user(*, session: Session, user_create: UserCreate) -> User:
     db_obj = User.model_validate(
-        user_create, update={"hashed_password": get_password_hash(user_create.password)}
+        user_create,
+        update={
+            "hashed_password": get_password_hash(user_create.password),
+            # is_superuser is a mirror of role, never set independently.
+            "is_superuser": user_create.role == Role.admin,
+        },
     )
     session.add(db_obj)
     session.commit()
@@ -17,13 +27,40 @@ def create_user(*, session: Session, user_create: UserCreate) -> User:
     return db_obj
 
 
+def assert_not_last_admin(
+    *, session: Session, db_user: User, new_role: Role, new_is_active: bool
+) -> None:
+    """Raise LastAdminError if applying (new_role, new_is_active) to `db_user`
+    would leave zero active admins. Call before the change, in the same
+    transaction as the write: the active admin rows are locked (FOR UPDATE) so
+    two concurrent demotions can't both pass the check.
+    """
+    is_active_admin = db_user.role == Role.admin and db_user.is_active
+    stays_active_admin = new_role == Role.admin and new_is_active
+    if not is_active_admin or stays_active_admin:
+        return
+    active_admin_ids = session.exec(
+        select(User.id)
+        .where(User.role == Role.admin, col(User.is_active).is_(True))
+        .with_for_update()
+    ).all()
+    if len(active_admin_ids) <= 1:
+        raise LastAdminError("Cannot remove or deactivate the last active admin")
+
+
 def update_user(*, session: Session, db_user: User, user_in: UserUpdate) -> Any:
     user_data = user_in.model_dump(exclude_unset=True)
+    # Both columns are NOT NULL: an explicit null means "no change".
+    for key in ("role", "is_active"):
+        if user_data.get(key) is None:
+            user_data.pop(key, None)
     extra_data = {}
     if "password" in user_data:
         password = user_data["password"]
         hashed_password = get_password_hash(password)
         extra_data["hashed_password"] = hashed_password
+    if "role" in user_data:
+        extra_data["is_superuser"] = user_data["role"] == Role.admin
     db_user.sqlmodel_update(user_data, update=extra_data)
     session.add(db_user)
     session.commit()

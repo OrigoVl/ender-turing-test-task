@@ -18,6 +18,7 @@ class Permission(StrEnum):
     users_write = "users:write"  # create / update (role, is_active) / delete
     metrics_read = "metrics:read"
     items_read_all = "items:read_all"  # see and edit every user's items
+    system_manage = "system:manage"  # e.g. send a test email
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
