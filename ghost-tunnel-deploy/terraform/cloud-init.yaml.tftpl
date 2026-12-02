@@ -1,0 +1,219 @@
+#cloud-config
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - curl
+  - ca-certificates
+  - jq
+
+write_files:
+  - path: /root/ts-authkey
+    permissions: "0600"
+    content: "${ts_authkey}"
+
+  # Consumed once by bootstrap.sh to create the Ghost owner BEFORE the blog is made public,
+  # then shredded. Values are validated (letters/digits/space/._+-@) so quoting is safe.
+  - path: /root/ghost-admin.env
+    permissions: "0600"
+    content: |
+      GHOST_EMAIL='${ghost_admin_email}'
+      GHOST_PW='${ghost_admin_password}'
+      GHOST_TITLE='${ghost_blog_title}'
+
+  - path: /opt/ghost/compose.yaml
+    permissions: "0600"
+    content: |
+      services:
+        mysql:
+          image: mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+          restart: unless-stopped
+          environment:
+            MYSQL_ROOT_PASSWORD: "${mysql_root_password}"
+            MYSQL_DATABASE: ghost
+            MYSQL_USER: ghost
+            MYSQL_PASSWORD: "${mysql_password}"
+          volumes:
+            - mysql_data:/var/lib/mysql
+          healthcheck:
+            test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+            interval: 5s
+            timeout: 5s
+            retries: 30
+        ghost:
+          image: ghost:6.80.0-alpine@sha256:2635831f987462e24a9f04dc168d197e67d2e704b1f078bedc9f673fbcbe9708
+          restart: unless-stopped
+          depends_on:
+            mysql:
+              condition: service_healthy
+          ports:
+            # loopback only: used by bootstrap.sh for first-run setup
+            - "127.0.0.1:2368:2368"
+          environment:
+            url: "https://${ts_hostname}.${ts_tailnet}"
+            database__client: mysql
+            database__connection__host: mysql
+            database__connection__user: ghost
+            database__connection__password: "${mysql_password}"
+            database__connection__database: ghost
+            # No mail transport is configured, so new-device email verification would lock out staff.
+            # Re-enable once mail is set up (see README).
+            security__staffDeviceVerification: "false"
+          volumes:
+            - ghost_content:/var/lib/ghost/content
+        # Tailscale Funnel -> nginx -> Ghost. nginx always tells Ghost the request was https
+        # (so Ghost never redirect-loops) and allows image uploads (nginx default is 1 MB).
+        nginx:
+          image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+          restart: unless-stopped
+          depends_on:
+            - ghost
+          ports:
+            - "127.0.0.1:8080:8080"
+          volumes:
+            - /opt/ghost/nginx.conf:/etc/nginx/nginx.conf:ro
+      volumes:
+        mysql_data:
+        ghost_content:
+
+  - path: /opt/ghost/nginx.conf
+    permissions: "0644"
+    content: |
+      events {}
+      http {
+        server {
+          listen 8080;
+          client_max_body_size 50m;
+          location / {
+            proxy_pass http://ghost:2368;
+            proxy_http_version 1.1;
+            proxy_set_header Host ${ts_hostname}.${ts_tailnet};
+            proxy_set_header X-Forwarded-Proto https;
+          }
+        }
+      }
+
+  # Containers must not be able to read the cloud metadata service: it serves this VM's
+  # user-data (DB passwords) for its whole life, and a compromised Ghost container could fetch it.
+  - path: /etc/systemd/system/block-metadata.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Block container access to the cloud metadata service
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP'
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /opt/ghost/bootstrap.sh
+    permissions: "0700"
+    content: |
+      #!/bin/bash
+      # Runs once from cloud-init. Progress: /var/log/ghost-deploy.status
+      # On failure it leaves /var/log/ghost-deploy.failed (deploy.sh reads both over Tailscale SSH).
+      set -euo pipefail
+
+      HOST="${ts_hostname}.${ts_tailnet}"
+      STATUS=/var/log/ghost-deploy.status
+      FAILED=/var/log/ghost-deploy.failed
+
+      step() { echo "$1" > "$STATUS"; echo "[$(date -u +%T)] $1"; }
+
+      cleanup() {
+        rc=$?
+        # Always: no secrets left lying around, success or not.
+        shred -u /root/ts-authkey /root/ghost-admin.env 2>/dev/null || rm -f /root/ts-authkey /root/ghost-admin.env
+        rm -f /var/lib/cloud/instance/user-data.txt* /var/lib/cloud/instance/cloud-config.txt \
+              /var/lib/cloud/instances/*/user-data.txt* /var/lib/cloud/instances/*/cloud-config.txt \
+              /var/lib/cloud/instances/*/obj.pkl /run/cloud-init/instance-data*.json
+        if [ "$rc" -ne 0 ]; then
+          echo "FAILED (exit $rc) during: $(cat "$STATUS" 2>/dev/null)" > "$FAILED"
+        fi
+      }
+      trap cleanup EXIT
+
+      step "check auth key"
+      [ -s /root/ts-authkey ] || { echo "no Tailscale auth key was provided" >&2; exit 1; }
+
+      step "install tailscale"
+      # Key is pinned by hash. If Tailscale rotates it, this fails loudly instead of trusting a new key.
+      curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /tmp/tailscale.gpg
+      echo "3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39  /tmp/tailscale.gpg" | sha256sum -c -
+      install -m 0644 /tmp/tailscale.gpg /usr/share/keyrings/tailscale-archive-keyring.gpg
+      rm -f /tmp/tailscale.gpg
+      echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main" \
+        > /etc/apt/sources.list.d/tailscale.list
+      apt-get update
+      apt-get install -y tailscale
+
+      step "join tailnet"
+      # The key is read from a file (not argv).
+      tailscale up --auth-key=file:/root/ts-authkey --ssh --hostname="${ts_hostname}"
+      shred -u /root/ts-authkey
+
+      # The URL baked into Ghost must be this node's real name. A leftover node with the same
+      # name makes Tailscale pick "<name>-1"; stop before anything is published.
+      step "check tailscale name"
+      dns=$(tailscale status --json | jq -r '.Self.DNSName')
+      if [ "$dns" != "$HOST." ]; then
+        echo "tailscale name is '$dns', expected '$HOST.' (old node with the same name still exists?)" >&2
+        exit 1
+      fi
+
+      step "disable public sshd"
+      systemctl disable --now ssh.socket ssh.service || true
+      if ss -ltn | grep -q ':22 '; then
+        echo "WARNING: something still listens on :22 (firewall blocks it anyway)" | tee -a /var/log/ghost-deploy.warn
+      fi
+
+      step "start containers"
+      systemctl daemon-reload
+      systemctl enable --now block-metadata.service
+      iptables -C DOCKER-USER -d 169.254.169.254 -j DROP
+      docker compose -f /opt/ghost/compose.yaml up -d
+
+      step "wait for ghost"
+      ready=0
+      for _ in $(seq 1 60); do
+        if curl -fsS -o /dev/null -H "Host: $HOST" -H "X-Forwarded-Proto: https" \
+             http://127.0.0.1:2368/ghost/api/admin/site/; then ready=1; break; fi
+        sleep 5
+      done
+      [ "$ready" = 1 ] || { echo "ghost did not become ready" >&2; exit 1; }
+
+      # Create the owner BEFORE the blog is public, so nobody else can claim /ghost/#/setup.
+      step "create ghost owner"
+      # shellcheck disable=SC1091
+      . /root/ghost-admin.env
+      export GHOST_EMAIL GHOST_PW GHOST_TITLE
+      code=$(jq -n '{setup:[{name:"Admin",email:env.GHOST_EMAIL,password:env.GHOST_PW,blogTitle:env.GHOST_TITLE}]}' \
+        | curl -sS -o /dev/null -w '%%{http_code}' -X POST \
+            -H "Host: $HOST" -H "X-Forwarded-Proto: https" -H "Origin: https://$HOST" \
+            -H "Content-Type: application/json" --data @- \
+            http://127.0.0.1:2368/ghost/api/admin/authentication/setup/)
+      [ "$code" = 201 ] || { echo "ghost owner setup returned HTTP $code" >&2; exit 1; }
+
+      # Publish: https :443 -> nginx 127.0.0.1:8080 -> ghost. --bg persists in tailscaled state (survives reboot).
+      step "enable funnel"
+      funnel_ok=0
+      for i in $(seq 1 10); do
+        if tailscale funnel --bg 8080; then funnel_ok=1; break; fi
+        echo "funnel attempt $i failed, retrying"; sleep 6
+      done
+      [ "$funnel_ok" = 1 ] || { echo "tailscale funnel could not be enabled (ACL funnel attribute? HTTPS certs?)" >&2; exit 1; }
+
+      # cloud-init re-fetches user-data from the metadata service on every boot and rewrites the
+      # copies we delete in cleanup(). Everything is set up now, so switch it off for later boots.
+      touch /etc/cloud/cloud-init.disabled
+
+      step "done"
+      echo "$dns" >> "$STATUS"
+
+runcmd:
+  - [bash, -c, "/opt/ghost/bootstrap.sh > /var/log/ghost-bootstrap.log 2>&1"]

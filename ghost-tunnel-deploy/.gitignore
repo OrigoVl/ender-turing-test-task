@@ -1,0 +1,5 @@
+# Root .gitignore already covers .env, *.tfstate* and .terraform/
+*.tfvars
+*.tfplan
+tfplan*
+crash.log
