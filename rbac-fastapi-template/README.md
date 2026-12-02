@@ -67,6 +67,35 @@ Backend docs: [backend/README.md](./backend/README.md).
 
 Frontend docs: [frontend/README.md](./frontend/README.md).
 
+## Roles
+
+Every user has one role: **admin** (manage users and their roles), **manager** (read-only users list and metrics) or **member** (own profile and own items). The whole role → permission map is in [`backend/app/core/permissions.py`](./backend/app/core/permissions.py).
+
+Try all three roles (development only):
+
+```bash
+docker compose watch                                   # start the stack
+docker compose exec backend python -m app.seed_demo    # idempotent demo users
+```
+
+Without Docker: `cd backend && uv run python -m app.seed_demo`.
+
+| Demo login | Role |
+|---|---|
+| `admin@example.com` | admin |
+| `manager@example.com` | manager |
+| `member@example.com` | member |
+
+All three use the `FIRST_SUPERUSER_PASSWORD` from `.env` (or `DEMO_PASSWORD` if set when seeding).
+
+Tests:
+
+```bash
+docker compose up -d --wait db mailpit
+cd backend && uv run bash scripts/prestart.sh && uv run bash scripts/tests-start.sh   # backend
+cd frontend && bun run test                                                           # e2e (needs the stack + seed)
+```
+
 ## Deployment
 
 FastAPI Cloud deployment: [deployment.md](./deployment.md).
