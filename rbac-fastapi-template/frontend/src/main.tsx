@@ -28,6 +28,17 @@ const handleApiError = (error: Error) => {
   }
 }
 const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // 401/403 never succeed on retry. Fail fast so a revoked session (role
+      // change, deactivation) takes effect immediately instead of after ~7s.
+      retry: (failureCount, error) =>
+        !(
+          error instanceof AxiosError &&
+          [401, 403].includes(error.response?.status ?? 0)
+        ) && failureCount < 3,
+    },
+  },
   queryCache: new QueryCache({
     onError: handleApiError,
   }),

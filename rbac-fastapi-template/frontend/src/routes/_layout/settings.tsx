@@ -25,8 +25,9 @@ export const Route = createFileRoute("/_layout/settings")({
 
 function UserSettings() {
   const { user: currentUser } = useAuth()
+  // Admins can't delete their own account (the API refuses), so don't offer it.
   const finalTabs =
-    currentUser?.role === "admin" ? tabsConfig.slice(0, 3) : tabsConfig
+    currentUser?.role === "admin" ? tabsConfig.slice(0, 2) : tabsConfig
 
   if (!currentUser) {
     return null
