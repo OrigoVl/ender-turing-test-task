@@ -75,7 +75,37 @@ Not verified:
 
 ## Task 2: Ghost tunnel deploy
 
-TBD
+Hetzner Cloud VM running Ghost, with **no inbound ports open at all** (not 22, 80 or 443). Tailscale carries everything: Tailscale SSH for admin access, Tailscale Funnel to publish the blog at `https://<host>.<tailnet>.ts.net` (no domain needed). Full instructions: [`ghost-tunnel-deploy/README.md`](ghost-tunnel-deploy/README.md).
+
+### Run
+
+```sh
+cd ghost-tunnel-deploy
+cp .env.example .env     # fill in: Hetzner token, Tailscale auth key, tailnet, passwords
+./deploy.sh              # init + apply, waits for the blog, prints the URL
+./verify.sh              # ports filtered on the public IP, HTTPS works, Tailscale SSH works
+./destroy.sh             # removes VM, firewall and Tailscale node (--yes skips the prompt)
+```
+
+Prerequisites: `terraform` >= 1.5, `curl`, a Hetzner API token, and one-time tailnet settings (MagicDNS, HTTPS certificates, `funnel` attribute and an SSH rule for `tag:ghost`, a single-use ephemeral tagged auth key). Exact ACL snippet is in the task README.
+
+### Design decisions
+
+- **Firewall with zero rules**, IPv6 off, `sshd` disabled on the VM. Tailscale only needs outbound connections.
+- **Secrets only through `.env`** (gitignored, parsed as `KEY=VALUE`, never sourced) and `TF_VAR_*` environment variables; Terraform shows `(sensitive value)`. The auth key is single-use and ephemeral, read from a file (not argv) and shredded; the bootstrap also deletes cloud-init's copies of the user data, disables cloud-init after first boot and blocks containers from the cloud metadata service.
+- **Ghost owner is created before Funnel is enabled**, so nobody can claim the setup page of a blog that is already public.
+- **Pinned versions:** Ghost, MySQL and nginx images by tag and digest, the Tailscale apt key by SHA-256, the `hcloud` provider via the lock file.
+- **nginx between Funnel and Ghost** always sends `X-Forwarded-Proto: https` (no redirect loop) and allows image uploads.
+- **Idempotent deploy:** re-running `deploy.sh` leaves an existing VM alone; the auth key is only required while no VM exists. Settings baked into cloud-init cannot change afterwards, so `plan` fails with an explanation instead of drifting silently.
+- **Failure visibility:** the VM writes a status/failure marker that `deploy.sh` reads over Tailscale SSH, so a broken bootstrap stops the wait early.
+
+### Known gaps / not verified
+
+- **Never deployed against real Hetzner and Tailscale accounts.** Checked locally only: `terraform fmt`/`validate`, a `plan` with fake credentials (secrets hidden, preconditions fire), `shellcheck` on all scripts and the rendered bootstrap, `.env` parsing. Not exercised: the Ghost owner-setup API call, Funnel through nginx, cloud-init cleanup, the metadata block, Tailscale logout and the node-name check, the `nmap` "filtered" result, and whether the default server type `cx23` is available.
+- `/ghost` (admin) is reachable from the internet through Funnel. Mitigations: owner pre-created, Ghost's login rate limit. New-device email verification is off because no mail is configured.
+- The auth key and DB passwords sit in Terraform state in plaintext (local, gitignored) and in Hetzner's metadata service.
+- A destroyed VM takes all blog data with it. No backups, no HA, no automatic image updates.
+- If `destroy.sh` cannot reach the node over the tailnet, removal relies on the ephemeral key expiring; the node name stays taken until then.
 
 ## AI usage
 
