@@ -139,7 +139,7 @@ export type NewPassword = {
 /**
  * Permission
  */
-export type Permission = 'users:read' | 'users:write' | 'metrics:read' | 'items:read_all' | 'system:manage';
+export type Permission = 'users:read' | 'users:write' | 'metrics:read' | 'items:read_all' | 'items:write_all' | 'account:self_delete' | 'system:manage';
 
 /**
  * PrivateUserCreate

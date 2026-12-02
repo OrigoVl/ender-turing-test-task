@@ -80,6 +80,8 @@ docker compose exec backend python -m app.seed_demo    # idempotent demo users
 
 Without Docker: `cd backend && uv run python -m app.seed_demo`.
 
+Re-running leaves existing demo users untouched; add `--reset` to restore their demo password, name, role and active flag.
+
 | Demo login | Role |
 |---|---|
 | `admin@example.com` | admin |
@@ -87,6 +89,11 @@ Without Docker: `cd backend && uv run python -m app.seed_demo`.
 | `member@example.com` | member |
 
 All three use the `FIRST_SUPERUSER_PASSWORD` from `.env` (or `DEMO_PASSWORD` if set when seeding).
+
+### Changes for existing API clients
+
+- `is_superuser` is no longer accepted when creating or updating users (the request is rejected with **422** rather than silently ignored); send `role` instead. It is still returned in responses, kept in sync with `role == "admin"` by the app and a DB trigger, so older app versions running during a deploy (or after a rollback) keep working.
+- Authentication failures are uniformly **401** (invalid token, deleted user, inactive user). **403** now only means "authenticated but not allowed", and the frontend only logs out on 401.
 
 Tests:
 

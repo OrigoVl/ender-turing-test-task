@@ -74,6 +74,7 @@ const useAuth = () => {
     const response = await LoginService.loginAccessToken({
       body: data,
     })
+    queryClient.clear() // never show a previous user's cached data
     localStorage.setItem("access_token", response.data.access_token)
   }
 
@@ -87,6 +88,8 @@ const useAuth = () => {
 
   const logout = () => {
     localStorage.removeItem("access_token")
+    // drop the previous user's cached data (including their permissions)
+    queryClient.clear()
     navigate({ to: "/login" })
   }
 
